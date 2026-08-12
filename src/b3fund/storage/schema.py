@@ -39,8 +39,13 @@ CREATE TABLE IF NOT EXISTS daily_update_metadata (
 """
 
 # status values for daily_update_metadata.status:
-#   processed     — downloaded, parsed, published to canonical
-#   no_session    — not a B3 trading day (weekend/holiday)
-#   not_available — session day but B3 file not published yet (e.g. HTTP 404)
-#   failed        — hard failure (parser/IO/etc.); canonical unchanged for that day
-#   skipped       — already processed successfully (idempotent re-run)
+#   processed         — downloaded/parsed/published (or recovered into canonical)
+#   no_session        — known non-session inside B3 calendar coverage
+#   not_available     — known session day but B3 file not published yet (HTTP 404)
+#   calendar_unknown  — outside known calendar coverage (no Mon–Fri assumption)
+#   failed            — hard failure; canonical unchanged for that day
+#   skipped           — already present in canonical (idempotent / yearly absorption)
+#
+# IMPORTANT: status=processed alone is NOT source of truth for skip.
+# Skip only when metadata says processed AND the date is still in canonical.
+

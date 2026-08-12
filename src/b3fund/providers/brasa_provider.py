@@ -314,6 +314,30 @@ class BrasaMarketDataProvider:
             attempts=dl.attempts,
         )
 
+    def try_cached_daily(self, trade_date: date) -> DailyFetchResult | None:
+        """
+        Rebuild a day from local Brasa parquet cache without HTTP.
+
+        Returns None if the partition is missing/empty.
+        """
+        try:
+            table = self.read_daily_table(trade_date)
+        except Exception:  # noqa: BLE001
+            return None
+        if table.num_rows == 0:
+            return None
+        digest = self._hash_table(table)
+        return DailyFetchResult(
+            trade_date=trade_date,
+            status="ok",
+            table=table,
+            source_file=f"COTAHIST_D{trade_date.strftime('%d%m%Y')}.ZIP",
+            sha256=digest,
+            download_status="cache_hit",
+            process_status="cache",
+            attempts=0,
+        )
+
     def read_daily_table(self, trade_date: date) -> pa.Table:
         """Read Brasa daily parquet for a single refdate partition."""
         path = self.dataset_path_daily() / f"refdate={trade_date.isoformat()}"

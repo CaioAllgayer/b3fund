@@ -10,7 +10,7 @@ from typing import Protocol
 from rich.console import Console
 
 from b3fund.config import Settings, ensure_runtime_dirs, load_settings
-from b3fund.market.calendar import is_b3_session, iter_calendar_days
+from b3fund.market.calendar import SessionClass, classify_b3_day, iter_calendar_days
 from b3fund.market.lock import UpdateLock, UpdateLockError
 from b3fund.market.normalize import normalize_brasa_table
 from b3fund.market.validation import ValidationResult, validate_market_table
@@ -33,11 +33,16 @@ class DailyProvider(Protocol):
     def info(self) -> object: ...
     def fetch_daily(self, trade_date: date, *, force: bool = False) -> DailyFetchResult: ...
 
+    def try_cached_daily(self, trade_date: date) -> DailyFetchResult | None:
+        """Optional: return local Brasa cache without HTTP, or None."""
+        ...
+
 
 @dataclass
 class DayUpdateResult:
     trade_date: date
-    status: str  # processed | no_session | not_available | failed | skipped
+    # processed | no_session | not_available | failed | skipped | calendar_unknown | recovered
+    status: str
     row_count: int = 0
     message: str = ""
     validation: ValidationResult | None = None
@@ -54,7 +59,7 @@ class UpdateReport:
 
     @property
     def processed(self) -> int:
-        return sum(1 for r in self.results if r.status == "processed")
+        return sum(1 for r in self.results if r.status in {"processed", "recovered"})
 
     @property
     def skipped(self) -> int:
@@ -69,12 +74,16 @@ class UpdateReport:
         return sum(1 for r in self.results if r.status == "not_available")
 
     @property
+    def calendar_unknown(self) -> int:
+        return sum(1 for r in self.results if r.status == "calendar_unknown")
+
+    @property
     def failed(self) -> int:
         return sum(1 for r in self.results if r.status == "failed")
 
     @property
     def new_rows(self) -> int:
-        return sum(r.row_count for r in self.results if r.status == "processed")
+        return sum(r.row_count for r in self.results if r.status in {"processed", "recovered"})
 
     @property
     def warnings(self) -> int:
@@ -206,9 +215,11 @@ def _run_update(
         report.results.append(result)
         icon = {
             "processed": "✓",
+            "recovered": "↻",
             "skipped": "·",
             "no_session": "–",
             "not_available": "?",
+            "calendar_unknown": "?",
             "failed": "✗",
         }.get(result.status, "?")
         log(
@@ -228,8 +239,11 @@ def _run_update(
     new_last = max_canonical_trade_date(settings.duckdb_path, settings.canonical_market)
     log("")
     log(f"Downloaded/processed: {report.processed}")
-    log(f"Skipped: {report.skipped}  no_session: {report.no_session}  "
-        f"not_available: {report.not_available}  failed: {report.failed}")
+    log(
+        f"Skipped: {report.skipped}  no_session: {report.no_session}  "
+        f"not_available: {report.not_available}  calendar_unknown: {report.calendar_unknown}  "
+        f"failed: {report.failed}"
+    )
     log(f"New rows: {report.new_rows:,}")
     log(f"Warnings: {report.warnings}")
     log(f"New canonical last date: {new_last}")
@@ -251,23 +265,33 @@ def _update_one_day(
 ) -> DayUpdateResult:
     now = datetime.now(UTC).replace(tzinfo=None)
     glob = canonical_glob(settings.canonical_market)
+    in_canonical = _canonical_has_date(settings, trade_date)
 
-    # Idempotency: already successfully processed
+    # Idempotency: metadata.processed is NOT source of truth by itself.
+    # Skip only when the date is still present in canonical.
     existing = get_daily_metadata(settings.duckdb_path, trade_date)
     if (
         not force
         and existing
         and existing.get("status") == "processed"
         and int(existing.get("row_count") or 0) > 0
+        and in_canonical
     ):
         return DayUpdateResult(
             trade_date=trade_date,
             status="skipped",
             row_count=int(existing.get("row_count") or 0),
-            message="already processed",
+            message="already processed and present in canonical",
         )
 
-    if not is_b3_session(trade_date):
+    recovering = bool(
+        existing
+        and existing.get("status") == "processed"
+        and not in_canonical
+    )
+
+    day_class = classify_b3_day(trade_date)
+    if day_class is SessionClass.NO_SESSION:
         upsert_daily_metadata(
             settings.duckdb_path,
             trade_date=trade_date,
@@ -285,10 +309,39 @@ def _update_one_day(
             error=None,
             canonical_glob_pattern=glob,
         )
-        return DayUpdateResult(trade_date=trade_date, status="no_session", message="not a B3 session")
+        return DayUpdateResult(
+            trade_date=trade_date,
+            status="no_session",
+            message="not a B3 session",
+        )
 
-    # Overlap safety: never write a day already present in canonical
-    if not force and _canonical_has_date(settings, trade_date):
+    if day_class is SessionClass.CALENDAR_UNKNOWN:
+        # Never invent Mon–Fri sessions; never treat 404 as holiday either.
+        upsert_daily_metadata(
+            settings.duckdb_path,
+            trade_date=trade_date,
+            source=SOURCE_DAILY,
+            provider=provider_package,
+            provider_version=provider_version,
+            status="calendar_unknown",
+            download_status="skipped",
+            process_status="skipped",
+            canonical_status="unchanged",
+            sha256=None,
+            row_count=0,
+            source_file=None,
+            updated_at=now,
+            error="date outside known B3 calendar coverage",
+            canonical_glob_pattern=glob,
+        )
+        return DayUpdateResult(
+            trade_date=trade_date,
+            status="calendar_unknown",
+            message="outside known B3 calendar coverage",
+        )
+
+    # Overlap safety: date already present (yearly or daily) → skip publish
+    if not force and in_canonical:
         upsert_daily_metadata(
             settings.duckdb_path,
             trade_date=trade_date,
@@ -312,27 +365,40 @@ def _update_one_day(
             message="date already in canonical (yearly/daily)",
         )
 
-    try:
-        fetched = provider.fetch_daily(trade_date, force=force)
-    except Exception as exc:  # noqa: BLE001
-        upsert_daily_metadata(
-            settings.duckdb_path,
-            trade_date=trade_date,
-            source=SOURCE_DAILY,
-            provider=provider_package,
-            provider_version=provider_version,
-            status="failed",
-            download_status="failed",
-            process_status=None,
-            canonical_status="unchanged",
-            sha256=None,
-            row_count=0,
-            source_file=None,
-            updated_at=now,
-            error=str(exc),
-            canonical_glob_pattern=glob,
-        )
-        return DayUpdateResult(trade_date=trade_date, status="failed", message=str(exc))
+    # Prefer local Brasa cache when recovering (metadata processed, data missing)
+    fetched: DailyFetchResult | None = None
+    if recovering and not force:
+        try_cached = getattr(provider, "try_cached_daily", None)
+        if callable(try_cached):
+            try:
+                fetched = try_cached(trade_date)
+            except Exception:  # noqa: BLE001
+                fetched = None
+            if fetched is not None and fetched.status != "ok":
+                fetched = None
+
+    if fetched is None:
+        try:
+            fetched = provider.fetch_daily(trade_date, force=force or recovering)
+        except Exception as exc:  # noqa: BLE001
+            upsert_daily_metadata(
+                settings.duckdb_path,
+                trade_date=trade_date,
+                source=SOURCE_DAILY,
+                provider=provider_package,
+                provider_version=provider_version,
+                status="failed",
+                download_status="failed",
+                process_status=None,
+                canonical_status="unchanged",
+                sha256=None,
+                row_count=0,
+                source_file=None,
+                updated_at=now,
+                error=str(exc),
+                canonical_glob_pattern=glob,
+            )
+            return DayUpdateResult(trade_date=trade_date, status="failed", message=str(exc))
 
     if fetched.status == "not_available":
         upsert_daily_metadata(
@@ -423,28 +489,30 @@ def _update_one_day(
         merge_day_into_year_partition(settings.canonical_market, canonical)
 
         warn = "; ".join(v.warnings) if v.warnings else None
+        final_status = "recovered" if recovering else "processed"
+        note = warn or ("recovered missing canonical date" if recovering else "ok")
         upsert_daily_metadata(
             settings.duckdb_path,
             trade_date=trade_date,
             source=SOURCE_DAILY,
             provider=provider_package,
             provider_version=provider_version,
-            status="processed",
+            status="processed",  # operational metadata stays processable
             download_status=fetched.download_status or "passed",
             process_status=fetched.process_status or "passed",
-            canonical_status="published",
+            canonical_status="recovered" if recovering else "published",
             sha256=fetched.sha256,
             row_count=canonical.num_rows,
             source_file=fetched.source_file,
             updated_at=now,
-            error=warn,
+            error=note if recovering or warn else None,
             canonical_glob_pattern=glob,
         )
         return DayUpdateResult(
             trade_date=trade_date,
-            status="processed",
+            status=final_status,
             row_count=canonical.num_rows,
-            message=warn or "ok",
+            message=note,
             validation=v,
         )
     except Exception as exc:  # noqa: BLE001
