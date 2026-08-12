@@ -9,4 +9,9 @@ Sem fuzzy de nome. Conflito ticker→dois CNPJs sobrepostos → `mapping_status=
 
 Capital: `composicao_capital` nos ZIPs DFP/ITR (presente de forma estável a partir de 2020).
 `available_at` vem do filing (`DT_RECEB`), nunca de `DT_REFER`.
-CVM não declara escala das quantidades; múltiplos de preço ficam `null` se o P/B implícito for implausível.
+
+Escala: CVM não declara UNIDADE/MIL. O fator {1, 1000, 1e6} é o único que faz
+`total_issued_CVM × fator` coincidir com `totalNumberShares` oficial da B3
+(`GetListedSupplementCompany`, join `codeCVM`, tolerância ±6%). Sem match → `null`.
+
+Proventos: `cashDividends` do mesmo supplement B3 (dividendo e JCP, com `approvedOn` / `lastDatePrior`).

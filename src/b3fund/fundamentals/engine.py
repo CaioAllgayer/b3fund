@@ -16,6 +16,7 @@ from b3fund.fundamentals.catalog_v1 import (
     DEFINITIONS,
     METHODOLOGY_VERSION,
 )
+from b3fund.identity.b3_enrich import load_share_scale
 from b3fund.identity.resolve import ResolvedInstrument, list_company_listings
 from b3fund.storage.connection import connect
 
@@ -84,8 +85,7 @@ def compute_fundamentals(
     metrics.append(cap)
     metrics.extend(_price_multiples(concepts, cap, bank=bank))
     metrics.extend(_growth_from_lines(lines))
-    metrics.append(_null_metric("dividend_yield", "source_unavailable"))
-    metrics.append(_null_metric("payout", "source_unavailable"))
+    metrics.extend(_dividends(inst, listings, as_of, settings, concepts, capital))
     metrics.append(_null_metric("ebitda", "da_not_in_dre"))
 
     return {
@@ -258,6 +258,17 @@ def _market_cap(
             return _null_metric("market_cap", "unit_composition_not_applied")
         return _null_metric("market_cap", "no_mapped_listings")
 
+    scale_info = load_share_scale(
+        settings, str(row.get("company_id") or listings[0].company_id)
+    )
+    if scale_info is not None and scale_info.get("scale_factor") is None:
+        return _null_metric(
+            "market_cap",
+            "share_count_scale_unmatched",
+            extra={"scale_status": scale_info.get("scale_status")},
+        )
+    scale = _f((scale_info or {}).get("scale_factor")) or 1.0
+
     total = 0.0
     parts: list[dict[str, Any]] = []
     used_price_dates: list[str] = []
@@ -267,6 +278,7 @@ def _market_cap(
         shares = _f(row.get(field))
         if shares is None:
             return _null_metric("market_cap", "share_count_missing")
+        shares = shares * scale
         bars = prices_series(
             lst.ticker, settings=settings, date_from=None, date_to=None, as_of=as_of, last_only=True
         )
@@ -297,6 +309,8 @@ def _market_cap(
         "capital_reference_date": _iso(row.get("reference_date")),
         "capital_available_at": _iso(row.get("available_at")),
         "capital_filing_id": row.get("filing_id"),
+        "scale_factor": scale,
+        "scale_status": (scale_info or {}).get("scale_status"),
     }
     m = _metric("market_cap", total, None, extra=extra)
     m["available_at"] = _iso(row.get("available_at"))
@@ -338,6 +352,89 @@ def _price_multiples(
     else:
         out.append(_metric("ev", mv + nd, None))
     return out
+
+
+def _dividends(
+    inst: ResolvedInstrument,
+    listings: list[Any],
+    as_of: date,
+    settings: Settings,
+    concepts: dict[str, dict[str, Any]],
+    capital: pd.DataFrame,
+) -> list[dict[str, Any]]:
+    from datetime import timedelta
+
+    path = settings.canonical_identity / "proventos" / "part-0.parquet"
+    if not path.is_file():
+        return [
+            _null_metric("dps", "source_unavailable"),
+            _null_metric("dividend_yield", "source_unavailable"),
+            _null_metric("payout", "source_unavailable"),
+        ]
+    ev = pd.read_parquet(path)
+    ev = ev[ev["company_id"] == inst.company_id]
+    if ev.empty:
+        return [
+            _null_metric("dps", "no_official_events"),
+            _null_metric("dividend_yield", "no_official_events"),
+            _null_metric("payout", "no_official_events"),
+        ]
+    start = as_of - timedelta(days=365)
+    ev["approved_on"] = pd.to_datetime(ev["approved_on"], errors="coerce").dt.date
+    ev["ex_date"] = pd.to_datetime(ev["ex_date"], errors="coerce").dt.date
+    ev["payment_date"] = pd.to_datetime(ev["payment_date"], errors="coerce").dt.date
+    ev["_when"] = ev["ex_date"].fillna(ev["payment_date"])
+    known = ev[(ev["approved_on"].isna()) | (ev["approved_on"] <= as_of)]
+    window = known[known["_when"].notna() & (known["_when"] <= as_of) & (known["_when"] > start)]
+
+    isin = inst.isin
+    dps = None
+    if isin:
+        mine = window[window["isin"].astype(str) == isin]
+        if not mine.empty:
+            dps = float(mine["rate_per_share"].sum())
+    if dps is None:
+        dps_m = _null_metric("dps", "no_events_for_isin")
+    else:
+        dps_m = _metric("dps", dps, None, extra={"window_start": start.isoformat(), "event_count": int(len(window))})
+
+    if dps is None:
+        yld = _null_metric("dividend_yield", "dps_unavailable")
+    else:
+        bars = prices_series(
+            inst.ticker, settings=settings, date_from=None, date_to=None, as_of=as_of, last_only=True
+        )
+        if not bars or not bars[0].get("close"):
+            yld = _null_metric("dividend_yield", "price_unavailable")
+        else:
+            yld = _metric("dividend_yield", dps / float(bars[0]["close"]), None)
+
+    ni = _val(concepts, "net_income")
+    if capital.empty or ni in (None, 0) or window.empty:
+        pay = _null_metric("payout", "missing_inputs" if ni in (None, 0) else "no_official_events")
+    else:
+        scale_info = load_share_scale(settings, inst.company_id)
+        scale = _f((scale_info or {}).get("scale_factor")) or 1.0
+        if scale_info is not None and scale_info.get("scale_factor") is None:
+            pay = _null_metric("payout", "share_count_scale_unmatched")
+        else:
+            row = capital.iloc[0]
+            by_isin = {str(x.isin): x for x in listings if x.isin}
+            cash = 0.0
+            for rec in window.to_dict("records"):
+                rate = _f(rec.get("rate_per_share"))
+                if rate is None:
+                    continue
+                lst = by_isin.get(str(rec.get("isin") or ""))
+                if lst is None:
+                    continue
+                field = "ordinary_outstanding" if lst.share_class == "ON" else "preferred_outstanding"
+                sh = _f(row.get(field))
+                if sh is None:
+                    continue
+                cash += rate * sh * scale
+            pay = _metric("payout", cash / ni, None, extra={"cash_distributed": cash})
+    return [dps_m, yld, pay]
 
 
 def _growth_from_lines(lines: pd.DataFrame) -> list[dict[str, Any]]:

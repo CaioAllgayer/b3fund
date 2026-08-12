@@ -53,6 +53,16 @@ def refresh_identity_views(duckdb_path: Path, canonical_identity: Path, canonica
                 f"{ident}/issues/part-*.parquet",
                 list(Path(canonical_identity).glob("issues/part-*.parquet")),
             ),
+            (
+                "share_scale",
+                f"{ident}/share_scale/part-*.parquet",
+                list(Path(canonical_identity).glob("share_scale/part-*.parquet")),
+            ),
+            (
+                "proventos",
+                f"{ident}/proventos/part-*.parquet",
+                list(Path(canonical_identity).glob("proventos/part-*.parquet")),
+            ),
         ):
             con.execute(f"DROP VIEW IF EXISTS {view}")
             if exists:

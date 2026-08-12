@@ -42,14 +42,15 @@ DEFINITIONS: dict[str, str] = {
     "gross_margin": "gross_profit / revenue.",
     "ebit_margin": "ebit / revenue.",
     "net_margin": "net_income / revenue.",
-    "market_cap": "sum over mapped listings (price_close * outstanding shares of that class). ON uses ordinary_outstanding; PN uses preferred_outstanding. Raw CVM share counts. If implied P/B not in [0.05, 40], value is null (scale of composicao_capital is not declared by CVM).",
+    "market_cap": "sum over mapped listings (price_close * CVM outstanding * scale). scale in {1,1000,1e6} is the unique factor that matches official B3 listed-companies numberCommon/Preferred/TotalShares (codeCVM join, ±6%). If unmatched, null.",
+    "dps": "Sum of official B3 cashDividends/JCP rates (per share) with approved_on<=as_of and ex_date in (as_of-365d, as_of], for the requested listing ISIN.",
+    "dividend_yield": "dps / last close <= as_of of the requested ticker.",
+    "payout": "Sum over classes (rate * outstanding * scale) for events in the same window / annual net_income.",
     "pe_ratio": "market_cap / net_income. Null if NI <= 0 or market_cap null.",
     "pb_ratio": "market_cap / equity. Null if equity <= 0 or market_cap null.",
     "ev": "market_cap + net_debt. Not applied to banks.",
     "revenue_yoy": "(revenue_t / revenue_t-1) - 1 using two annual periods.",
     "net_income_yoy": "(net_income_t / net_income_t-1) - 1.",
-    "dividend_yield": "Not published in v1 (no official deterministic proventos source ingested).",
-    "payout": "Not published in v1 (no official deterministic proventos source ingested).",
     "ebitda": "Not published in v1 (D&A is not a stable CVM DRE line).",
 }
 

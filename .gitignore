@@ -39,6 +39,7 @@ data/*.duckdb.wal
 # RAW COTAHIST ZIPs are large local sources — keep out of git
 data/raw/b3/cotahist/*.ZIP
 data/raw/b3/cotahist/*.zip
+data/raw/b3/listed/**
 
 # CVM RAW downloads (large)
 data/raw/cvm/**

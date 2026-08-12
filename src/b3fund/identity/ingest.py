@@ -66,12 +66,11 @@ def ingest_identity(
     client = CvmOpenDataClient(settings.raw_cvm)
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    listing_frames: list[pd.DataFrame] = []
     artifacts = client.list_fca_years()
     if years is not None:
         yset = set(years)
         artifacts = [a for a in artifacts if a.year in yset]
-    _log(f"FCA: {len(artifacts)} package(s)")
+    _log(f"FCA: {len(artifacts)} package(s) to refresh")
 
     for art in artifacts:
         key = f"fca:{art.filename}"
@@ -91,14 +90,9 @@ def ingest_identity(
                 and meta.get("status") == "ok"
                 and str(meta.get("sha256", "")).upper() == dl.sha256
             ):
-                # still need rows for rebuild; parse local zip (cheap vs download)
-                table = parse_fca_zip(dl.path, source_file=art.filename, ingested_at=now)
-                listing_frames.append(table.to_pandas())
                 report.fca_skipped += 1
-                _log(f"  · fca {art.year}: unchanged, reusing {table.num_rows:,} listing rows")
+                _log(f"  · fca {art.year}: unchanged")
                 continue
-            table = parse_fca_zip(dl.path, source_file=art.filename, ingested_at=now)
-            listing_frames.append(table.to_pandas())
             upsert_cvm_ingestion_metadata(
                 settings.duckdb_path,
                 artifact_key=key,
@@ -109,16 +103,24 @@ def ingest_identity(
                 file_size=dl.file_size,
                 status="ok",
                 processed_at=now,
-                row_count_filings=table.num_rows,
+                row_count_filings=0,
                 row_count_lines=0,
                 notes="fca listings",
             )
             report.fca_processed += 1
-            _log(f"  ✓ fca {art.year}: {table.num_rows:,} listing rows")
+            _log(f"  ✓ fca {art.year}: downloaded {dl.file_size:,} bytes")
         except Exception as exc:  # noqa: BLE001
             report.fca_failed += 1
             report.messages.append(f"fca {art.year}: {exc}")
             _log(f"  ✗ fca {art.year}: {exc}")
+
+    # Always rebuild listings from every local FCA zip (year filter is download-only).
+    listing_frames: list[pd.DataFrame] = []
+    for zpath in sorted((settings.raw_cvm / "fca").glob("fca_cia_aberta_*.zip")):
+        table = parse_fca_zip(zpath, source_file=zpath.name, ingested_at=now)
+        if table.num_rows:
+            listing_frames.append(table.to_pandas())
+        _log(f"  · parse {zpath.name}: {table.num_rows:,} rows")
 
     companies_raw = _read_cvm_companies(settings)
     companies, company_issues = dedup_companies(companies_raw, ingested_at=now)
@@ -142,6 +144,15 @@ def ingest_identity(
 
     cap_n = _ingest_share_capital(settings, now, force=force, years=years, log=_log)
     report.capital_rows = cap_n
+
+    refresh_identity_views(settings.duckdb_path, settings.canonical_identity, settings.canonical_cvm)
+    try:
+        from b3fund.identity.b3_enrich import enrich_identity_from_b3
+
+        enrich_identity_from_b3(settings, force=force, log=_log)
+    except Exception as exc:  # noqa: BLE001
+        report.messages.append(f"b3 enrich: {exc}")
+        _log(f"  · B3 enrich skipped: {exc}")
 
     refresh_identity_views(settings.duckdb_path, settings.canonical_identity, settings.canonical_cvm)
     _log(

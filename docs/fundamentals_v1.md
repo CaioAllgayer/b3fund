@@ -19,8 +19,9 @@ market_cap, pe_ratio, pb_ratio, ev.
 | reason | meaning |
 |--------|---------|
 | `metric_not_applicable_to_bank` | industrial formula on a financial issuer |
-| `share_count_scale_implausible` | CVM `composicao_capital` has no scale; implied P/B ∉ [0.05, 40] |
-| `source_unavailable` | proventos (dividend yield, payout) |
+| `share_count_scale_unmatched` | CVM totals do not match B3 official share counts at 1 / 1e3 / 1e6 |
+| `share_count_scale_implausible` | safety net: implied P/B ∉ [0.05, 40] after scale |
+| `source_unavailable` | proventos B3 still not ingested |
 | `da_not_in_dre` | EBITDA / EV/EBITDA / dívida/EBITDA |
 | `account_not_found` | CVM line missing after PIT filter |
 
