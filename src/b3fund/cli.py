@@ -94,6 +94,30 @@ def main(argv: list[str] | None = None) -> int:
     p_cvm_status = cvm_sub.add_parser("status", help="Show CVM canonical coverage")
     p_cvm_status.set_defaults(func=cmd_cvm_status)
 
+    ident = sub.add_parser("identity", help="Issuer identity (FCA listings + capital)")
+    ident_sub = ident.add_subparsers(dest="action", required=True)
+    p_id_ingest = ident_sub.add_parser("ingest", help="Ingest CVM FCA + share capital")
+    p_id_ingest.add_argument("--force", action="store_true")
+    p_id_ingest.add_argument("--year", type=int, action="append", dest="years")
+    p_id_ingest.set_defaults(func=cmd_identity_ingest)
+
+    p_update = sub.add_parser("update", help="Update market + CVM + identity")
+    p_update.add_argument("--force", action="store_true")
+    p_update.add_argument(
+        "--skip-market",
+        action="store_true",
+        help="Skip B3 daily market update",
+    )
+    p_update.set_defaults(func=cmd_update)
+
+    p_status = sub.add_parser("status", help="Unified backend status")
+    p_status.set_defaults(func=cmd_status)
+
+    p_serve = sub.add_parser("serve", help="Serve FastAPI /v1")
+    p_serve.add_argument("--host", default=None)
+    p_serve.add_argument("--port", type=int, default=None)
+    p_serve.set_defaults(func=cmd_serve)
+
     args = parser.parse_args(argv)
     return int(args.func(args))
 
@@ -399,6 +423,42 @@ def cmd_cvm_status(args: argparse.Namespace) -> int:
     console.print()
     console.print("Status: [bold]OK[/bold]" if n_lines > 0 else "Status: [bold]EMPTY[/bold]")
     console.print()
+    return 0
+
+
+def cmd_identity_ingest(args: argparse.Namespace) -> int:
+    from b3fund.identity.ingest import ingest_identity
+
+    settings = load_settings()
+    report = ingest_identity(settings, force=args.force, years=args.years)
+    return 1 if report.listings_mapped == 0 else 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    from b3fund.ops.update import run_update
+
+    settings = load_settings()
+    report = run_update(settings, force=args.force, skip_market=args.skip_market)
+    return 0 if report.ok else 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from b3fund.ops.status import print_status
+
+    print_status(load_settings())
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from b3fund.api.app import create_app
+
+    settings = load_settings()
+    host = args.host or settings.api_host
+    port = args.port or settings.api_port
+    console.print(f"B3Fund API http://{host}:{port}/v1/docs")
+    uvicorn.run(create_app(settings), host=host, port=port, log_level="info")
     return 0
 
 

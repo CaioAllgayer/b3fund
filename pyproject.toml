@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "b3fund"
 version = "0.1.0"
-description = "B3Fund — local/server-side B3 market data foundation (historical COTAHIST layer)."
+description = "B3Fund — local/server-side B3 + CVM data backend with point-in-time fundamentals API."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -16,6 +16,9 @@ dependencies = [
     "pyarrow>=19.0.0",
     "pandas>=2.0.0",
     "rich>=13.0.0",
+    "requests>=2.31.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +28,7 @@ dev = [
     "ruff>=0.8.0",
     "mypy>=1.8.0",
     "pandas-stubs>=2.0.0",
+    "httpx>=0.27.0",
 ]
 
 [project.scripts]

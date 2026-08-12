@@ -25,6 +25,7 @@ def _settings(tmp: Path) -> Settings:
         duckdb_path=tmp / "b3fund.duckdb",
         raw_cvm=tmp / "raw_cvm",
         canonical_cvm=tmp / "canonical_cvm",
+        canonical_identity=tmp / "canonical_identity",
     )
     ensure_runtime_dirs(s)
     return s

@@ -1,8 +1,8 @@
 # B3Fund
 
-Serviço local/server-side de dados de mercado da B3 (fundação).
+Serviço local/server-side de dados B3 + CVM com API point-in-time.
 
-**Etapa 1 (atual):** histórico canônico COTAHIST (2010→último ZIP local) via Brasa como engine de ingestão.
+**Contrato público:** FastAPI `/v1` (não exponha DuckDB/Parquet a consumidores).
 
 ## Arquitetura
 
@@ -36,22 +36,31 @@ pip install -e ".[dev]"
 ## CLI
 
 ```bash
-b3fund market ingest   # backfill yearly (idempotente)
-b3fund market update   # extensão diária incremental via B3/Brasa
-b3fund market status   # resumo yearly + daily
+b3fund update          # market + CVM + identity
+b3fund status
+b3fund serve            # FastAPI http://127.0.0.1:8000/v1/docs
 
-b3fund cvm ingest      # DFP/ITR/cadastro CVM → canonical point-in-time
-b3fund cvm status
-```
-
-```bash
-b3fund market update --from 2026-08-12 --to 2026-08-15
-b3fund cvm ingest --year 2024 --kind dfp
+b3fund market ingest | update | status
+b3fund cvm ingest | status
+b3fund identity ingest
 ```
 
 Ver:
 - `docs/daily_update.md` (YEARLY × DAILY)
 - `docs/cvm_sources.md` (fontes CVM, DT_RECEB = available_at)
+- `docs/cvm_accounting_semantics.md`
+- `docs/fundamentals_v1.md`
+
+## API
+
+```http
+GET /v1/status
+GET /v1/instruments/CMIG4
+GET /v1/instruments/CMIG4/prices
+GET /v1/companies/CMIG4
+GET /v1/companies/CMIG4/financials?statement=DRE&as_of=2020-05-15
+GET /v1/companies/CMIG4/fundamentals?as_of=2020-05-15
+```
 
 ## Consulta
 
@@ -77,6 +86,6 @@ ruff check src tests
 mypy src
 ```
 
-## Fora de escopo (etapas futuras)
+## Fora de escopo
 
-CVM, DFP/ITR, indicadores (ROE, ROIC, P/L…), atualização diária, FastAPI, Docker, scheduler.
+Frontend, screener, valuation, previsão, ML, recomendação. Docker fica para a migração ao servidor.
