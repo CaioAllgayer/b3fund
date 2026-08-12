@@ -31,6 +31,7 @@ class Settings:
     provider_package: str = "brasa-marketdata"
     provider_version: str = "0.3.0"
     template_yearly: str = "b3-cotahist-yearly"
+    template_daily: str = "b3-cotahist-daily"
 
     @property
     def metadata_table(self) -> str:

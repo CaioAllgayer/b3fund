@@ -88,8 +88,9 @@ def normalize_brasa_table(
         return _empty_canonical_table()
 
     ts = ingested_at or datetime.now(UTC)
-    # store as timestamp[us, tz=UTC]
-    ingested_scalar = pa.scalar(ts, type=pa.timestamp("us", tz="UTC"))
+    # store naive UTC timestamp for stable Parquet/DuckDB merges across yearly+daily
+    if ts.tzinfo is not None:
+        ts = ts.replace(tzinfo=None)
 
     arrays: dict[str, pa.Array] = {}
     names = set(table.column_names)
@@ -113,7 +114,7 @@ def normalize_brasa_table(
     n = table.num_rows
     arrays["source"] = pa.array([source] * n, type=pa.string())
     arrays["source_file"] = pa.array([source_file] * n, type=pa.string())
-    arrays["ingested_at"] = pa.array([ingested_scalar.as_py()] * n, type=pa.timestamp("us", tz="UTC"))
+    arrays["ingested_at"] = pa.array([ts] * n, type=pa.timestamp("us"))
     arrays["year"] = pa.array([year] * n, type=pa.int32())
 
     # Build table in stable column order; skip missing optional columns
@@ -152,7 +153,7 @@ def _empty_canonical_table() -> pa.Table:
             ("strike_price_in_points", pa.float64()),
             ("source", pa.string()),
             ("source_file", pa.string()),
-            ("ingested_at", pa.timestamp("us", tz="UTC")),
+            ("ingested_at", pa.timestamp("us")),
             ("year", pa.int32()),
         ]
     )

@@ -36,9 +36,16 @@ pip install -e ".[dev]"
 ## CLI
 
 ```bash
-b3fund market ingest   # backfill/idempotente
-b3fund market status   # resumo do dataset canônico
+b3fund market ingest   # backfill yearly (idempotente)
+b3fund market update   # extensão diária incremental via B3/Brasa
+b3fund market status   # resumo yearly + daily
 ```
+
+```bash
+b3fund market update --from 2026-08-12 --to 2026-08-15
+```
+
+Ver `docs/daily_update.md` (regra YEARLY × DAILY, status diários).
 
 ## Consulta
 

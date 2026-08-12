@@ -6,7 +6,7 @@ from pathlib import Path
 
 import duckdb
 
-from b3fund.storage.schema import METADATA_DDL
+from b3fund.storage.schema import DAILY_METADATA_DDL, METADATA_DDL
 
 _EMPTY_MARKET_SQL = """
 CREATE VIEW market_daily AS
@@ -53,8 +53,9 @@ def connect(db_path: Path, *, read_only: bool = False) -> duckdb.DuckDBPyConnect
 
 
 def init_catalog(con: duckdb.DuckDBPyConnection, canonical_glob: str) -> None:
-    """Ensure metadata table and market_daily view exist."""
+    """Ensure metadata tables and market_daily view exist."""
     con.execute(METADATA_DDL)
+    con.execute(DAILY_METADATA_DDL)
     con.execute("DROP VIEW IF EXISTS market_daily")
 
     # Detect any matching parquet files without failing on empty globs

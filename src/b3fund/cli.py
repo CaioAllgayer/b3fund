@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from rich.console import Console
@@ -14,8 +14,9 @@ from b3fund import __version__
 from b3fund.config import load_settings
 from b3fund.market.discovery import discover_yearly_cotahist
 from b3fund.market.ingest import ingest_market
+from b3fund.market.update import update_market
 from b3fund.storage.connection import connect
-from b3fund.storage.writer import canonical_glob, list_metadata
+from b3fund.storage.writer import canonical_glob, list_daily_metadata, list_metadata
 
 console = Console()
 
@@ -39,11 +40,40 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_ingest.set_defaults(func=cmd_market_ingest)
 
+    p_update = market_sub.add_parser(
+        "update",
+        help="Incrementally extend canonical with B3 COTAHIST daily files",
+    )
+    p_update.add_argument(
+        "--from",
+        dest="from_date",
+        type=_parse_date,
+        default=None,
+        help="Start date YYYY-MM-DD (default: day after last canonical date)",
+    )
+    p_update.add_argument(
+        "--to",
+        dest="to_date",
+        type=_parse_date,
+        default=None,
+        help="End date YYYY-MM-DD (default: today)",
+    )
+    p_update.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-download/reprocess even if daily metadata says processed",
+    )
+    p_update.set_defaults(func=cmd_market_update)
+
     p_status = market_sub.add_parser("status", help="Show canonical market dataset status")
     p_status.set_defaults(func=cmd_market_status)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
+
+
+def _parse_date(s: str) -> date:
+    return datetime.strptime(s, "%Y-%m-%d").date()
 
 
 def cmd_market_ingest(args: argparse.Namespace) -> int:
@@ -52,11 +82,23 @@ def cmd_market_ingest(args: argparse.Namespace) -> int:
     return 1 if report.failed else 0
 
 
+def cmd_market_update(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    report = update_market(
+        settings,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        force=args.force,
+    )
+    return 1 if report.failed or report.lock_busy else 0
+
+
 def cmd_market_status(args: argparse.Namespace) -> int:
     settings = load_settings()
     raw_files = discover_yearly_cotahist(settings.raw_cotahist)
     meta = list_metadata(settings.duckdb_path)
     ok_meta = [m for m in meta if m.get("status") == "ok"]
+    daily_meta = list_daily_metadata(settings.duckdb_path)
 
     years_available = [f.year for f in raw_files]
     years_processed = [int(m["year"]) for m in ok_meta]
@@ -68,9 +110,14 @@ def cmd_market_status(args: argparse.Namespace) -> int:
     last_ingestion = None
     provider_line = "n/a"
     status = "EMPTY"
+    daily_rows = 0
+    daily_processed = 0
+    daily_failed = 0
+    daily_not_available = 0
+    last_daily_ok = None
+    last_successful_update = None
 
     if settings.duckdb_path.exists() and any(settings.canonical_market.glob("year=*")):
-        # write mode required only to (re)create the market_daily view definition
         con = connect(settings.duckdb_path, read_only=False)
         try:
             from b3fund.storage.connection import refresh_market_view
@@ -91,11 +138,21 @@ def cmd_market_status(args: argparse.Namespace) -> int:
                 symbols = int(stats[1] or 0)
                 first_date = stats[2]
                 last_date = stats[3]
+            try:
+                dr = con.execute(
+                    """
+                    SELECT COUNT(*) FROM market_daily
+                    WHERE source = 'brasa-cotahist-daily'
+                    """
+                ).fetchone()
+                daily_rows = int(dr[0] or 0) if dr else 0
+            except Exception:  # noqa: BLE001
+                daily_rows = 0
             if ok_meta:
                 last_ingestion = max(m["processed_at"] for m in ok_meta)
                 last_m = max(ok_meta, key=lambda m: m["processed_at"])
                 provider_line = f"{last_m['provider']} {last_m['provider_version']}"
-            if not years_processed:
+            if not years_processed and rows == 0:
                 status = "EMPTY"
             elif raw_files and set(years_available) - set(years_processed):
                 status = "PARTIAL"
@@ -106,7 +163,27 @@ def cmd_market_status(args: argparse.Namespace) -> int:
         finally:
             con.close()
 
-    # disk sizes
+    if daily_meta:
+        daily_processed = sum(1 for m in daily_meta if m.get("status") == "processed")
+        daily_failed = sum(1 for m in daily_meta if m.get("status") == "failed")
+        daily_not_available = sum(1 for m in daily_meta if m.get("status") == "not_available")
+        ok_days = [m for m in daily_meta if m.get("status") == "processed"]
+        if ok_days:
+            last_daily_ok = max(m["trade_date"] for m in ok_days)
+            last_successful_update = max(m["updated_at"] for m in ok_days)
+        if not provider_line or provider_line == "n/a":
+            last_any = max(daily_meta, key=lambda m: m["updated_at"])
+            provider_line = f"{last_any['provider']} {last_any['provider_version']}"
+
+    pending = [m for m in daily_meta if m.get("status") in {"failed", "not_available"}]
+    pending = sorted(pending, key=lambda m: m["trade_date"], reverse=True)[:10]
+
+    warnings_n = sum(
+        1
+        for m in daily_meta
+        if m.get("status") == "processed" and m.get("error")
+    )
+
     def dir_size(p: Path) -> int:
         if not p.exists():
             return 0
@@ -123,21 +200,29 @@ def cmd_market_status(args: argparse.Namespace) -> int:
     console.print("[bold]B3Fund Market Data[/bold]")
     console.print()
     if years_available:
-        console.print(f"Years available: {years_available[0]}–{years_available[-1]} ({len(years_available)} files)")
+        console.print(
+            f"Historical yearly coverage: {years_available[0]}–{years_available[-1]} "
+            f"({len(years_processed)}/{len(years_available)} years processed)"
+        )
     else:
-        console.print("Years available: (none found in raw/)")
-    console.print(f"Years processed: {len(years_processed)}")
-    if years_processed:
-        console.print(f"  processed years: {years_processed[0]}–{years_processed[-1]}")
+        console.print("Historical yearly coverage: (no RAW ZIPs found)")
+    console.print(
+        f"Daily extension coverage: {daily_processed} day(s) processed, "
+        f"{daily_rows:,} canonical row(s) from daily"
+    )
     console.print()
-    console.print(f"First date: {first_date or '—'}")
-    console.print(f"Last date:  {last_date or '—'}")
+    console.print(f"First date:           {first_date or '—'}")
+    console.print(f"Last canonical date:  {last_date or '—'}")
+    console.print(f"Last successful update: {last_successful_update or last_ingestion or '—'}")
+    if last_daily_ok:
+        console.print(f"Last daily processed: {last_daily_ok}")
     console.print()
     console.print(f"Rows:    {rows:,}")
     console.print(f"Symbols: {symbols:,}")
     console.print()
-    console.print(f"Last ingestion: {last_ingestion or '—'}")
     console.print(f"Provider: {provider_line}")
+    console.print(f"Pending/failed dates: failed={daily_failed} not_available={daily_not_available}")
+    console.print(f"Warnings (daily notes): {warnings_n}")
     console.print()
     console.print(f"Canonical size: {_fmt_bytes(canon_size)}")
     console.print(f"DuckDB size:    {_fmt_bytes(db_size)}")
@@ -146,7 +231,7 @@ def cmd_market_status(args: argparse.Namespace) -> int:
     console.print()
 
     if meta:
-        table = Table(title="Ingestion metadata", show_header=True, header_style="bold")
+        table = Table(title="Yearly ingestion metadata", show_header=True, header_style="bold")
         table.add_column("Year", justify="right")
         table.add_column("Status")
         table.add_column("Rows", justify="right")
@@ -161,6 +246,15 @@ def cmd_market_status(args: argparse.Namespace) -> int:
                 str(m["source_file"]),
             )
         console.print(table)
+
+    if pending:
+        pt = Table(title="Recent pending/failed daily dates", show_header=True, header_style="bold")
+        pt.add_column("Date")
+        pt.add_column("Status")
+        pt.add_column("Error")
+        for m in pending:
+            pt.add_row(str(m["trade_date"]), str(m["status"]), str(m.get("error") or "")[:60])
+        console.print(pt)
 
     return 0 if status in {"OK", "PARTIAL", "EMPTY"} else 1
 
