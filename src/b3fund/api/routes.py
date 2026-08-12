@@ -6,13 +6,16 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request
 
-from b3fund.api.dates import parse_as_of
+from b3fund.api.dates import parse_as_of, resolve_as_of
 from b3fund.api.errors import http_resolve
 from b3fund.api.financials import financials_payload
 from b3fund.api.prices import prices_series
 from b3fund.config import Settings
+from b3fund.cvm.point_in_time import list_filings_as_of
+from b3fund.fundamentals.catalog_v1 import DEFINITIONS, METHODOLOGY_VERSION
+from b3fund.fundamentals.latest import latest_as_of, read_latest, upsert_latest_payload
 from b3fund.identity.resolve import ResolveError, list_company_listings, resolve_instrument
-from b3fund.storage.connection import connect
+from b3fund.ops.status_data import collect_status
 
 router = APIRouter()
 
@@ -28,42 +31,25 @@ def health() -> dict[str, str]:
 
 @router.get("/status")
 def status(request: Request) -> dict[str, Any]:
-    settings = _settings(request)
-    con = connect(settings.duckdb_path, read_only=True)
-    try:
+    return collect_status(_settings(request))
 
-        def n(view: str) -> int:
-            try:
-                row = con.execute(f"SELECT COUNT(*) FROM {view}").fetchone()
-                return int(row[0] or 0) if row else 0
-            except Exception:  # noqa: BLE001
-                return 0
 
-        mapped = 0
-        try:
-            row = con.execute(
-                "SELECT COUNT(*) FROM identity_listings WHERE mapping_status = 'mapped'"
-            ).fetchone()
-            mapped = int(row[0] or 0) if row else 0
-        except Exception:  # noqa: BLE001
-            pass
-        return {
-            "status": "ok",
-            "market_rows": n("market_daily"),
-            "cvm_filings": n("financial_filings"),
-            "cvm_statement_lines": n("financial_statement_lines"),
-            "identity_companies": n("identity_companies"),
-            "identity_listings_mapped": mapped,
-            "share_capital_rows": n("share_capital"),
-        }
-    finally:
-        con.close()
+@router.get("/methodology")
+def methodology() -> dict[str, Any]:
+    return {
+        "methodology_version": METHODOLOGY_VERSION,
+        "rule": "available_at_le_as_of_max_version",
+        "available_at_field": "DT_RECEB",
+        "as_of_default": "last canonical B3 trade_date (not OS today)",
+        "income_period": "annual (DFP / December). Not TTM unless metric period=ttm_365d.",
+        "definitions": DEFINITIONS,
+    }
 
 
 @router.get("/instruments/{ticker}")
 def get_instrument(ticker: str, request: Request, as_of: str | None = None) -> dict[str, Any]:
     settings = _settings(request)
-    day = parse_as_of(as_of)
+    day = resolve_as_of(as_of, settings)
     try:
         inst = resolve_instrument(ticker, as_of=day, settings=settings)
     except ResolveError as exc:
@@ -88,8 +74,9 @@ def get_prices(
         raise http_resolve(exc.code, exc.message) from exc
     d0 = parse_as_of(date_from) if date_from else None
     d1 = parse_as_of(date_to) if date_to else None
-    a = parse_as_of(as_of) if as_of else None
-    # as_of clips the series so future prices never leak
+    a = resolve_as_of(as_of, settings) if as_of else None
+    if as_of is None and date_to is None:
+        a = resolve_as_of(None, settings)
     bars = prices_series(inst.ticker, settings=settings, date_from=d0, date_to=d1, as_of=a)
     return {
         "ticker": inst.ticker,
@@ -107,7 +94,7 @@ def get_last_price(ticker: str, request: Request, as_of: str | None = None) -> d
         inst = resolve_instrument(ticker, settings=settings)
     except ResolveError as exc:
         raise http_resolve(exc.code, exc.message) from exc
-    day = parse_as_of(as_of)
+    day = resolve_as_of(as_of, settings)
     bars = prices_series(
         inst.ticker, settings=settings, date_from=None, date_to=None, as_of=day, last_only=True
     )
@@ -122,7 +109,7 @@ def get_last_price(ticker: str, request: Request, as_of: str | None = None) -> d
 @router.get("/companies/{key}")
 def get_company(key: str, request: Request, as_of: str | None = None) -> dict[str, Any]:
     settings = _settings(request)
-    day = parse_as_of(as_of)
+    day = resolve_as_of(as_of, settings)
     try:
         inst = resolve_instrument(key, as_of=day, settings=settings)
     except ResolveError as exc:
@@ -154,7 +141,7 @@ def get_financials(
     filing_type: str | None = None,
 ) -> dict[str, Any]:
     settings = _settings(request)
-    day = parse_as_of(as_of)
+    day = resolve_as_of(as_of, settings)
     try:
         inst = resolve_instrument(key, as_of=day, settings=settings)
     except ResolveError as exc:
@@ -171,7 +158,21 @@ def get_financials(
 
 @router.get("/companies/{key}/filings")
 def get_filings(key: str, request: Request, as_of: str | None = None) -> dict[str, Any]:
-    return get_financials(key, request, as_of=as_of)
+    settings = _settings(request)
+    day = resolve_as_of(as_of, settings)
+    try:
+        inst = resolve_instrument(key, as_of=day, settings=settings)
+    except ResolveError as exc:
+        raise http_resolve(exc.code, exc.message) from exc
+    filings = list_filings_as_of(cvm_code=inst.cvm_code, as_of=day, settings=settings)
+    from b3fund.api.financials import _filings_json
+
+    return {
+        "company_id": inst.company_id,
+        "cvm_code": inst.cvm_code,
+        "as_of": day.isoformat(),
+        "filings": _filings_json(filings),
+    }
 
 
 @router.get("/companies/{key}/fundamentals")
@@ -181,14 +182,34 @@ def get_fundamentals(
     as_of: str | None = None,
 ) -> dict[str, Any]:
     settings = _settings(request)
-    day = parse_as_of(as_of)
+    day = resolve_as_of(as_of, settings)
     try:
         inst = resolve_instrument(key, as_of=day, settings=settings)
     except ResolveError as exc:
         raise http_resolve(exc.code, exc.message) from exc
+
+    cached_day = latest_as_of(settings)
+    if as_of is None or (cached_day is not None and day == cached_day):
+        cached = read_latest(settings, ticker=inst.ticker) or read_latest(
+            settings, company_id=inst.company_id
+        )
+        if cached is not None:
+            return cached
+
     from b3fund.fundamentals.engine import compute_fundamentals
 
-    return compute_fundamentals(inst, as_of=day, settings=settings)
+    payload = compute_fundamentals(inst, as_of=day, settings=settings)
+    if as_of is None or (cached_day is not None and day == cached_day) or cached_day is None:
+        try:
+            listings = list_company_listings(inst.company_id, settings=settings, as_of=day)
+            upsert_latest_payload(
+                settings,
+                payload,
+                [x.ticker for x in listings if x.ticker] or [inst.ticker],
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return payload
 
 
 def _instrument_json(inst: object, *, as_of: str) -> dict[str, Any]:

@@ -36,9 +36,9 @@ pip install -e ".[dev]"
 ## CLI
 
 ```bash
-b3fund update          # market + CVM + identity
-b3fund status
-b3fund serve            # FastAPI http://127.0.0.1:8000/v1/docs
+b3fund update          # market + CVM + identity + fundamentals latest
+b3fund status          # last_trade_date + last update
+b3fund serve            # FastAPI  (B3FUND_API_HOST=0.0.0.0 no servidor)
 
 b3fund market ingest | update | status
 b3fund cvm ingest | status
@@ -46,6 +46,7 @@ b3fund identity ingest
 ```
 
 Ver:
+- `docs/deploy.md` (Windows → Linux amanhã)
 - `docs/daily_update.md` (YEARLY × DAILY)
 - `docs/cvm_sources.md` (fontes CVM, DT_RECEB = available_at)
 - `docs/cvm_accounting_semantics.md`

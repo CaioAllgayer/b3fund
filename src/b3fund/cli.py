@@ -439,7 +439,7 @@ def cmd_update(args: argparse.Namespace) -> int:
 
     settings = load_settings()
     report = run_update(settings, force=args.force, skip_market=args.skip_market)
-    return 0 if report.ok else 1
+    return 0 if report.status != "failed" else 1
 
 
 def cmd_status(args: argparse.Namespace) -> int:

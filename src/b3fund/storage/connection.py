@@ -45,11 +45,32 @@ WHERE 1 = 0
 """
 
 
-def connect(db_path: Path, *, read_only: bool = False) -> duckdb.DuckDBPyConnection:
+def connect(
+    db_path: Path,
+    *,
+    read_only: bool = False,
+    retries: int = 8,
+) -> duckdb.DuckDBPyConnection:
+    """Open DuckDB, retrying briefly if the file is locked by serve/update."""
+    import time
+
     db_path = Path(db_path)
     if not read_only:
         db_path.parent.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(str(db_path), read_only=read_only)
+    last: Exception | None = None
+    delay = 0.15
+    for _ in range(max(1, retries)):
+        try:
+            return duckdb.connect(str(db_path), read_only=read_only)
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            msg = str(exc).lower()
+            if "lock" not in msg and "conflicting" not in msg and "being used" not in msg:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.6, 2.0)
+    assert last is not None
+    raise last
 
 
 def init_catalog(con: duckdb.DuckDBPyConnection, canonical_glob: str) -> None:

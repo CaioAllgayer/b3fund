@@ -13,7 +13,6 @@ from b3fund.config import Settings
 from b3fund.fundamentals.catalog_v1 import (
     ACCOUNTS,
     BANK_ACCOUNT_OVERRIDES,
-    DEFINITIONS,
     METHODOLOGY_VERSION,
 )
 from b3fund.identity.b3_enrich import load_share_scale
@@ -92,11 +91,12 @@ def compute_fundamentals(
         "company_id": inst.company_id,
         "cvm_code": inst.cvm_code,
         "cnpj": inst.cnpj,
+        "legal_name": inst.legal_name,
+        "ticker": inst.ticker,
         "economic_type": inst.economic_type,
         "as_of": as_of.isoformat(),
         "methodology_version": METHODOLOGY_VERSION,
         "methodology": "available_at_le_as_of_max_version",
-        "definitions": DEFINITIONS,
         "metrics": metrics,
     }
 
@@ -499,6 +499,7 @@ def _metric(
         "id": name,
         "value": None if value is None else float(value),
         "null_reason": None if value is not None else "missing_inputs",
+        "period": _period_for(name),
         "methodology_version": METHODOLOGY_VERSION,
         "available_at": _iso(src.get("available_at")) if src else None,
         "reference_date": _iso(src.get("reference_date")) if src else None,
@@ -520,12 +521,21 @@ def _null_metric(name: str, reason: str, extra: dict[str, Any] | None = None) ->
         "id": name,
         "value": None,
         "null_reason": reason,
+        "period": _period_for(name),
         "methodology_version": METHODOLOGY_VERSION,
         "available_at": None,
         "reference_date": None,
         "filing_id": None,
         "inputs": extra or {},
     }
+
+
+def _period_for(name: str) -> str:
+    if name in {"dps", "dividend_yield", "payout"}:
+        return "ttm_365d"
+    if name in {"market_cap", "pe_ratio", "pb_ratio", "ev"}:
+        return "point_in_time"
+    return "annual"
 
 
 def _f(v: object) -> float | None:

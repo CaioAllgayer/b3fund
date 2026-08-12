@@ -47,6 +47,10 @@ def financials_payload(
         "lines": None,
     }
 
+    if statement is None:
+        statement = "DRE"
+        scope = scope or "consolidated"
+
     if statement:
         lines = get_financials_as_of(
             cvm_code=inst.cvm_code,

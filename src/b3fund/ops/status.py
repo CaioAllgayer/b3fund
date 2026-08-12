@@ -5,7 +5,7 @@ from __future__ import annotations
 from rich.console import Console
 
 from b3fund.config import Settings
-from b3fund.storage.connection import connect
+from b3fund.ops.status_data import collect_status
 from b3fund.storage.cvm_writer import refresh_cvm_views
 from b3fund.storage.identity_writer import refresh_identity_views
 
@@ -13,38 +13,28 @@ console = Console()
 
 
 def print_status(settings: Settings) -> None:
-    refresh_cvm_views(settings.duckdb_path, settings.canonical_cvm)
-    refresh_identity_views(settings.duckdb_path, settings.canonical_identity, settings.canonical_cvm)
-    con = connect(settings.duckdb_path, read_only=True)
     try:
-
-        def n(view: str) -> int:
-            try:
-                row = con.execute(f"SELECT COUNT(*) FROM {view}").fetchone()
-                return int(row[0] or 0) if row else 0
-            except Exception:  # noqa: BLE001
-                return 0
-
-        console.print()
-        console.print("[bold]B3Fund[/bold]")
-        console.print()
-        console.print(f"market_daily rows:     {n('market_daily'):,}")
-        console.print(f"cvm companies:         {n('companies'):,}")
-        console.print(f"cvm filings:           {n('financial_filings'):,}")
-        console.print(f"cvm statement lines:   {n('financial_statement_lines'):,}")
-        console.print(f"identity companies:    {n('identity_companies'):,}")
-        console.print(f"identity listings:     {n('identity_listings'):,}")
-        console.print(f"identity issues:       {n('identity_issues'):,}")
-        console.print(f"share_capital rows:    {n('share_capital'):,}")
-        mapped = 0
-        try:
-            row = con.execute(
-                "SELECT COUNT(*) FROM identity_listings WHERE mapping_status = 'mapped'"
-            ).fetchone()
-            mapped = int(row[0] or 0) if row else 0
-        except Exception:  # noqa: BLE001
-            mapped = 0
-        console.print(f"listings mapped:       {mapped:,}")
-        console.print()
-    finally:
-        con.close()
+        refresh_cvm_views(settings.duckdb_path, settings.canonical_cvm)
+        refresh_identity_views(
+            settings.duckdb_path, settings.canonical_identity, settings.canonical_cvm
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    info = collect_status(settings)
+    counts = info.get("counts") or {}
+    console.print()
+    console.print("[bold]B3Fund[/bold]")
+    console.print()
+    console.print(f"Status:               [bold]{info.get('status')}[/bold]")
+    console.print(f"Last trade date:      {info.get('last_trade_date') or '—'}")
+    console.print(f"Last successful update: {info.get('last_successful_update') or '—'}")
+    console.print()
+    console.print(f"market_daily rows:    {counts.get('market_rows', 0):,}")
+    console.print(f"cvm filings:          {counts.get('cvm_filings', 0):,}")
+    console.print(f"cvm statement lines:  {counts.get('cvm_statement_lines', 0):,}")
+    console.print(f"identity companies:   {counts.get('identity_companies', 0):,}")
+    console.print(f"listings mapped:      {counts.get('identity_listings_mapped', 0):,}")
+    console.print(f"share_capital:        {counts.get('share_capital_rows', 0):,}")
+    console.print(f"proventos:            {counts.get('proventos', 0):,}")
+    console.print(f"scale:                {info.get('scale')}")
+    console.print()
