@@ -1,0 +1,13 @@
+# B3Fund default configuration (relative paths resolve against project root)
+
+[paths]
+raw_cotahist = "data/raw/b3/cotahist"
+brasa_data = "data/brasa"
+canonical_market = "data/canonical/market_daily"
+duckdb = "data/b3fund.duckdb"
+
+[provider]
+name = "brasa"
+package = "brasa-marketdata"
+version = "0.3.0"
+template_yearly = "b3-cotahist-yearly"

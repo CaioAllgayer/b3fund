@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.python-version
+
+# Tooling
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+.coverage.*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# B3Fund runtime data (generated)
+data/brasa/**
+!data/brasa/.gitkeep
+data/canonical/**
+!data/canonical/.gitkeep
+!data/canonical/**/
+!data/canonical/**/.gitkeep
+data/b3fund.duckdb
+data/b3fund.duckdb.wal
+data/*.duckdb
+data/*.duckdb.wal
+
+# RAW COTAHIST ZIPs are large local sources — keep out of git
+data/raw/b3/cotahist/*.ZIP
+data/raw/b3/cotahist/*.zip
+
+# Spike / experiments
+spikes/
+
+# Local run logs
+data/*.log
+data/ingest_*.log
+data/status_*.log
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
