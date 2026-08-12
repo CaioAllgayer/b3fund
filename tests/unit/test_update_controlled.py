@@ -26,6 +26,8 @@ def _settings(tmp: Path) -> Settings:
         raw_cotahist=tmp / "raw",
         brasa_data=tmp / "brasa",
         canonical_market=tmp / "canonical" / "market_daily",
+        raw_cvm=tmp / "raw_cvm",
+        canonical_cvm=tmp / "canonical_cvm",
         duckdb_path=tmp / "b3fund.duckdb",
     )
     ensure_runtime_dirs(s)

@@ -39,13 +39,19 @@ pip install -e ".[dev]"
 b3fund market ingest   # backfill yearly (idempotente)
 b3fund market update   # extensão diária incremental via B3/Brasa
 b3fund market status   # resumo yearly + daily
+
+b3fund cvm ingest      # DFP/ITR/cadastro CVM → canonical point-in-time
+b3fund cvm status
 ```
 
 ```bash
 b3fund market update --from 2026-08-12 --to 2026-08-15
+b3fund cvm ingest --year 2024 --kind dfp
 ```
 
-Ver `docs/daily_update.md` (regra YEARLY × DAILY, status diários).
+Ver:
+- `docs/daily_update.md` (YEARLY × DAILY)
+- `docs/cvm_sources.md` (fontes CVM, DT_RECEB = available_at)
 
 ## Consulta
 

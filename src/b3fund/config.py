@@ -27,6 +27,8 @@ class Settings:
     brasa_data: Path
     canonical_market: Path
     duckdb_path: Path
+    raw_cvm: Path
+    canonical_cvm: Path
     provider_name: str = "brasa"
     provider_package: str = "brasa-marketdata"
     provider_version: str = "0.3.0"
@@ -47,27 +49,32 @@ def load_settings(root: Path | None = None) -> Settings:
         os.environ.get("B3FUND_CANONICAL_MARKET", base / "data" / "canonical" / "market_daily")
     )
     duckdb = Path(os.environ.get("B3FUND_DUCKDB", base / "data" / "b3fund.duckdb"))
+    raw_cvm = Path(os.environ.get("B3FUND_RAW_CVM", base / "data" / "raw" / "cvm"))
+    canonical_cvm = Path(
+        os.environ.get("B3FUND_CANONICAL_CVM", base / "data" / "canonical" / "cvm")
+    )
 
-    if not raw.is_absolute():
-        raw = (base / raw).resolve()
-    if not brasa.is_absolute():
-        brasa = (base / brasa).resolve()
-    if not canonical.is_absolute():
-        canonical = (base / canonical).resolve()
-    if not duckdb.is_absolute():
-        duckdb = (base / duckdb).resolve()
+    def abspath(p: Path) -> Path:
+        return p if p.is_absolute() else (base / p).resolve()
 
     return Settings(
         root=base,
-        raw_cotahist=raw,
-        brasa_data=brasa,
-        canonical_market=canonical,
-        duckdb_path=duckdb,
+        raw_cotahist=abspath(raw),
+        brasa_data=abspath(brasa),
+        canonical_market=abspath(canonical),
+        duckdb_path=abspath(duckdb),
+        raw_cvm=abspath(raw_cvm),
+        canonical_cvm=abspath(canonical_cvm),
     )
 
 
 def ensure_runtime_dirs(settings: Settings) -> None:
-    """Create writable data directories (never touches RAW)."""
+    """Create writable data directories (never mutates RAW content)."""
     settings.brasa_data.mkdir(parents=True, exist_ok=True)
     settings.canonical_market.mkdir(parents=True, exist_ok=True)
     settings.duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.raw_cvm.mkdir(parents=True, exist_ok=True)
+    for sub in ("dfp", "itr", "companies"):
+        (settings.raw_cvm / sub).mkdir(parents=True, exist_ok=True)
+        (settings.raw_cvm / sub / "archive").mkdir(parents=True, exist_ok=True)
+    settings.canonical_cvm.mkdir(parents=True, exist_ok=True)

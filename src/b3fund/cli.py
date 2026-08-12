@@ -12,10 +12,12 @@ from rich.table import Table
 
 from b3fund import __version__
 from b3fund.config import load_settings
+from b3fund.cvm.ingest import ingest_cvm
 from b3fund.market.discovery import discover_yearly_cotahist
 from b3fund.market.ingest import ingest_market
 from b3fund.market.update import update_market
 from b3fund.storage.connection import connect
+from b3fund.storage.cvm_writer import list_cvm_ingestion_metadata, refresh_cvm_views
 from b3fund.storage.writer import canonical_glob, list_daily_metadata, list_metadata
 
 console = Console()
@@ -67,6 +69,30 @@ def main(argv: list[str] | None = None) -> int:
 
     p_status = market_sub.add_parser("status", help="Show canonical market dataset status")
     p_status.set_defaults(func=cmd_market_status)
+
+    cvm = sub.add_parser("cvm", help="CVM financial statements (DFP/ITR/companies)")
+    cvm_sub = cvm.add_subparsers(dest="action", required=True)
+
+    p_cvm_ingest = cvm_sub.add_parser("ingest", help="Download and ingest CVM open-data packages")
+    p_cvm_ingest.add_argument("--force", action="store_true", help="Re-download/reprocess even if SHA256 unchanged")
+    p_cvm_ingest.add_argument(
+        "--year",
+        type=int,
+        action="append",
+        dest="years",
+        help="Limit DFP/ITR year package(s); may be repeated",
+    )
+    p_cvm_ingest.add_argument(
+        "--kind",
+        action="append",
+        dest="kinds",
+        choices=["companies", "dfp", "itr"],
+        help="Limit artifact kinds (default: all)",
+    )
+    p_cvm_ingest.set_defaults(func=cmd_cvm_ingest)
+
+    p_cvm_status = cvm_sub.add_parser("status", help="Show CVM canonical coverage")
+    p_cvm_status.set_defaults(func=cmd_cvm_status)
 
     args = parser.parse_args(argv)
     return int(args.func(args))
@@ -257,6 +283,123 @@ def cmd_market_status(args: argparse.Namespace) -> int:
         console.print(pt)
 
     return 0 if status in {"OK", "PARTIAL", "EMPTY"} else 1
+
+
+def cmd_cvm_ingest(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    report = ingest_cvm(
+        settings,
+        years=args.years,
+        kinds=args.kinds,
+        force=args.force,
+    )
+    return 1 if report.failed else 0
+
+
+def cmd_cvm_status(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    refresh_cvm_views(settings.duckdb_path, settings.canonical_cvm)
+    meta = list_cvm_ingestion_metadata(settings.duckdb_path)
+    con = connect(settings.duckdb_path, read_only=True)
+    try:
+
+        def count(view: str) -> int:
+            try:
+                row = con.execute(f"SELECT COUNT(*) FROM {view}").fetchone()
+                return int(row[0]) if row else 0
+            except Exception:  # noqa: BLE001
+                return 0
+
+        n_co = count("companies")
+        n_fil = count("financial_filings")
+        n_lines = count("financial_statement_lines")
+        with_avail = 0
+        total_lines = n_lines
+        multi_ver = 0
+        earliest_avail = None
+        latest_avail = None
+        try:
+            pit = con.execute(
+                """
+                SELECT
+                  COUNT(*) FILTER (WHERE available_at IS NOT NULL),
+                  COUNT(*),
+                  MIN(available_at),
+                  MAX(available_at)
+                FROM financial_statement_lines
+                """
+            ).fetchone()
+            if pit is not None:
+                with_avail = int(pit[0] or 0)
+                total_lines = int(pit[1] or 0)
+                earliest_avail = pit[2]
+                latest_avail = pit[3]
+            mv = con.execute(
+                """
+                SELECT COUNT(*) FROM (
+                  SELECT company_id, filing_type, reference_date
+                  FROM financial_filings
+                  GROUP BY 1,2,3
+                  HAVING COUNT(DISTINCT version) > 1
+                )
+                """
+            ).fetchone()
+            multi_ver = int(mv[0] or 0) if mv else 0
+        except Exception:  # noqa: BLE001
+            with_avail, total_lines = 0, n_lines
+    finally:
+        con.close()
+
+    dfp_years = sorted(int(m["year"]) for m in meta if m.get("kind") == "dfp" and m.get("year"))
+    itr_years = sorted(int(m["year"]) for m in meta if m.get("kind") == "itr" and m.get("year"))
+
+    console.print()
+    console.print("[bold]B3Fund CVM[/bold]")
+    console.print()
+    if dfp_years:
+        console.print(f"DFP coverage: {dfp_years[0]}–{dfp_years[-1]} ({len(dfp_years)} years)")
+    else:
+        console.print("DFP coverage: —")
+    if itr_years:
+        console.print(f"ITR coverage: {itr_years[0]}–{itr_years[-1]} ({len(itr_years)} years)")
+    else:
+        console.print("ITR coverage: —")
+    console.print()
+    console.print(f"Companies:              {n_co:,}")
+    console.print(f"Filings:                {n_fil:,}")
+    console.print(f"Statement lines:        {n_lines:,}")
+    console.print(f"Filings with versions>1: {multi_ver:,}")
+    console.print(
+        f"Lines with available_at: {with_avail:,} / {total_lines:,} "
+        f"({(100.0 * with_avail / total_lines) if total_lines else 0:.1f}%)"
+    )
+    console.print(f"Earliest available_at:  {earliest_avail or '—'}")
+    console.print(f"Latest available_at:    {latest_avail or '—'}")
+    console.print()
+    if meta:
+        table = Table(title="CVM source metadata", show_header=True, header_style="bold")
+        table.add_column("Kind")
+        table.add_column("Year", justify="right")
+        table.add_column("Status")
+        table.add_column("Filings", justify="right")
+        table.add_column("Lines", justify="right")
+        table.add_column("SHA256 (8)")
+        for m in meta:
+            table.add_row(
+                str(m["kind"]),
+                str(m["year"] or "—"),
+                str(m["status"]),
+                f"{int(m['row_count_filings'] or 0):,}",
+                f"{int(m['row_count_lines'] or 0):,}",
+                str(m["sha256"])[:8],
+            )
+        console.print(table)
+    else:
+        console.print("No CVM ingestion metadata yet. Run: b3fund cvm ingest")
+    console.print()
+    console.print("Status: [bold]OK[/bold]" if n_lines > 0 else "Status: [bold]EMPTY[/bold]")
+    console.print()
+    return 0
 
 
 def _fmt_bytes(n: int) -> str:

@@ -34,6 +34,8 @@ def isolated_settings(tmp_path: Path) -> Settings:
         raw_cotahist=raw,
         brasa_data=tmp_path / "brasa",
         canonical_market=tmp_path / "canonical" / "market_daily",
+        raw_cvm=tmp_path / "raw_cvm",
+        canonical_cvm=tmp_path / "canonical_cvm",
         duckdb_path=tmp_path / "b3fund.duckdb",
     )
     ensure_runtime_dirs(settings)

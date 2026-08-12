@@ -40,6 +40,10 @@ data/*.duckdb.wal
 data/raw/b3/cotahist/*.ZIP
 data/raw/b3/cotahist/*.zip
 
+# CVM RAW downloads (large)
+data/raw/cvm/**
+!data/raw/cvm/**/.gitkeep
+
 # Spike / experiments
 spikes/
 

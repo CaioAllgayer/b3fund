@@ -49,3 +49,19 @@ CREATE TABLE IF NOT EXISTS daily_update_metadata (
 # IMPORTANT: status=processed alone is NOT source of truth for skip.
 # Skip only when metadata says processed AND the date is still in canonical.
 
+CVM_INGESTION_METADATA_DDL = """
+CREATE TABLE IF NOT EXISTS cvm_ingestion_metadata (
+    artifact_key VARCHAR PRIMARY KEY,
+    kind VARCHAR NOT NULL,
+    year INTEGER,
+    filename VARCHAR NOT NULL,
+    sha256 VARCHAR NOT NULL,
+    file_size BIGINT NOT NULL,
+    status VARCHAR NOT NULL,
+    processed_at TIMESTAMP NOT NULL,
+    row_count_filings BIGINT,
+    row_count_lines BIGINT,
+    notes VARCHAR
+);
+"""
+
